@@ -60,6 +60,14 @@ def setup_collection(collection_name: str):
 app = App(token=os.environ["SLACK_BOT_TOKEN"])
 print(":robot_face: Slack app initialized!")
 
+try:
+    auth_result = app.client.auth_test()
+    BOT_USER_ID = auth_result["user_id"]
+    print(f":robot_face: Bot User ID is {BOT_USER_ID}")
+except Exception as e:
+    print(f":x: Error fetching bot user ID: {e}")
+    exit(1)
+
 indexed_messages_count = 0
 
 # --- UPDATED: Indexing function (Requests version) ---
@@ -96,21 +104,21 @@ def index_message(message, channel_name, user_name):
         # Assuming a successful response JSON looks like: {"message": "Success!"}
         if response.json().get('message', '').lower() == 'success!':
             indexed_messages_count += 1
-            return True
+            return 1 # 1 = NEW
         else:
             print(f":x: Failed to index (API): {response.text}")
-            return False
+            return -1 # -1 = ERROR
             
     except requests.exceptions.HTTPError as e:
-        # This will catch the 404 error if the collection is wrong
+        if e.response.status_code == 409:
+            return 0 # 0 = ALREADY EXISTS
         print(f":x: Error indexing message: {e.response.status_code} - {e.response.text}")
-        return False
+        return -1 # -1 = ERROR
     except Exception as e:
         print(f":x: Error in index_message: {e}")
-        return False
+        return -1 # -1 = ERROR
 
 # --- UPDATED: Search function (Requests version) ---
-# --- CORRECTED: search_messages function ---
 def search_messages(query):
     """Search indexed messages using the Requests library"""
     
@@ -169,10 +177,18 @@ def handle_mention(event, say, client):
             channel_info = client.conversations_info(channel=channel_id)
             channel_name = channel_info['channel']['name']
             
-            indexed_count_session = 0
+            newly_indexed_count = 0
+            already_indexed_count = 0
+            
             for msg in messages:
-                # --- FIX 2: Don't index messages from bots (like ourself) ---
-                if msg.get('type') == 'message' and 'text' in msg and not msg.get('bot_id'):
+                msg_text = msg.get('text', '')
+                
+                # Filter out bot messages AND user's queries to our bot
+                if (msg.get('type') == 'message' and 
+                    msg_text and 
+                    not msg.get('bot_id') and 
+                    not msg_text.startswith(f'<@{BOT_USER_ID}>')):
+                    
                     user_name = "Unknown"
                     if 'user' in msg:
                         try:
@@ -181,10 +197,16 @@ def handle_mention(event, say, client):
                         except:
                             pass
                     
-                    if index_message(msg, channel_name, user_name):
-                        indexed_count_session += 1
+                    # Check the return code from our new function
+                    result_code = index_message(msg, channel_name, user_name)
+                    
+                    if result_code == 1:
+                        newly_indexed_count += 1
+                    elif result_code == 0:
+                        already_indexed_count += 1
             
-            say(f":white_check_mark: Successfully indexed {indexed_count_session} messages from #{channel_name}!")
+            # --- FIX 3: Give a more detailed reply ---
+            say(f":white_check_mark: Indexing complete! Added {newly_indexed_count} new messages. {already_indexed_count} messages were already up-to-date.")
             
         except Exception as e:
             say(f":x: Error indexing channel: {str(e)}")
